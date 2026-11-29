@@ -1,0 +1,13 @@
+spring:
+  application:
+    name: ai-probe-engine
+
+server:
+  address: 127.0.0.1
+
+probe:
+  grpc:
+    host: 127.0.0.1
+    port: 11800
+  trace:
+    max-segments: 1000
