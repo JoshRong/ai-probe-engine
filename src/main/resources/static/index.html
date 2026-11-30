@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>链路查询 · AI Probe Engine</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f6fa; color: #172334; font: 15px/1.55 system-ui, sans-serif; }
+    header { background: #14233d; color: #fff; padding: 20px max(24px, calc((100% - 1120px) / 2)); }
+    header p { margin: 0; color: #b7c9e4; font-size: 13px; }
+    h1 { margin: 2px 0 0; font-size: 26px; }
+    h2 { margin: 0 0 14px; font-size: 17px; }
+    main { max-width: 1168px; margin: 24px auto; padding: 0 24px; }
+    .grid { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 16px; }
+    section { min-width: 0; background: white; border: 1px solid #dbe2ed; border-radius: 12px; padding: 18px; }
+    .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .toolbar h2 { margin: 0; }
+    button { font: inherit; cursor: pointer; }
+    button:focus-visible, summary:focus-visible { outline: 2px solid #245dcc; outline-offset: 2px; }
+    #refresh { background: #2254aa; color: white; border: 0; border-radius: 6px; padding: 6px 12px; }
+    #refresh:disabled { opacity: .65; cursor: wait; }
+    #trace-list { display: grid; gap: 6px; max-height: 65vh; overflow: auto; padding: 3px; }
+    .trace { text-align: left; overflow-wrap: anywhere; border: 1px solid #dbe2ed; border-radius: 6px; padding: 8px; background: #f7f9fc; color: #23324b; font: 12px/1.5 ui-monospace, monospace; }
+    .trace[aria-pressed="true"] { background: #e8f0ff; border-color: #7599df; color: #153e8e; }
+    .muted { color: #506078; overflow-wrap: anywhere; }
+    h3 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
+    .call { margin: 0; border-top: 1px solid #e8edf5; }
+    .call-header {
+      display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(70px, 1fr);
+      gap: 12px; align-items: center; padding: 8px 4px 8px calc(4px + var(--depth) * 10px);
+      overflow-wrap: anywhere;
+    }
+    .call-header > span:first-child::before { content: '▸ '; }
+    .call[open] > .call-header > span:first-child::before { content: '▾ '; }
+    .call-header small { display: block; }
+    .track { position: relative; height: 10px; background: #eef2f8; border-radius: 4px; }
+    .bar { position: absolute; height: 100%; min-width: 2px; background: #3567bd; border-radius: 4px; }
+    .bar.failed { background: #a61b28; }
+    .span-detail { padding: 4px 8px 10px calc(18px + var(--depth) * 10px); }
+    .span-detail dl { display: grid; grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr); gap: 4px 12px; }
+    .span-detail dt, .span-detail dd { margin: 0; overflow-wrap: anywhere; }
+    .span-detail dt { color: #41526d; }
+    .error { color: #a61b28; }
+    details { margin-top: 10px; }
+    summary { cursor: pointer; color: #2254aa; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f4f7fc; padding: 12px; border-radius: 6px; }
+    @media (max-width: 720px) {
+      .grid { grid-template-columns: 1fr; }
+      #trace-list { max-height: 32vh; }
+      main { padding: 0 12px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <p>AI Probe Engine</p>
+    <h1>链路查询</h1>
+  </header>
+  <main class="grid">
+    <section aria-labelledby="list-heading">
+      <div class="toolbar">
+        <h2 id="list-heading">Trace 列表</h2>
+        <button type="button" id="refresh">刷新</button>
+      </div>
+      <p id="list-status" class="muted" role="status"></p>
+      <div id="trace-list"></div>
+    </section>
+    <section aria-labelledby="detail-heading">
+      <h2 id="detail-heading">调用树与时间轴</h2>
+      <p id="detail-status" class="muted" role="status">请选择一条 Trace。</p>
+      <div id="detail"></div>
+    </section>
+  </main>
+  <script>
+    const refreshButton = document.querySelector('#refresh');
+    const list = document.querySelector('#trace-list');
+    const listStatus = document.querySelector('#list-status');
+    const detail = document.querySelector('#detail');
+    const detailStatus = document.querySelector('#detail-status');
+    let selectedId;
+    let detailRequest = 0;
+
+    function element(tag, content, className) {
+      const node = document.createElement(tag);
+      node.textContent = content;
+      if (className) node.className = className;
+      return node;
+    }
+
+    async function getJson(path) {
+      const response = await fetch(path, { cache: 'no-store' });
+      if (!response.ok) throw new Error(String(response.status));
+      return response.json();
+    }
+
+    function renderTrace(segments) {
+      const view = element('div', '');
+      const nodes = new Map();
+      for (const segment of segments) {
+        for (const span of segment.spans || []) {
+          nodes.set(JSON.stringify([segment.traceSegmentId, span.spanId ?? 0]),
+            { segment, span, children: [] });
+        }
+      }
+      if (!nodes.size) view.append(element('p', '此 Trace 暂无 Span。', 'muted'));
+
+      const roots = [];
+      let first = Infinity;
+      let last = -Infinity;
+      let missing = 0;
+      for (const node of nodes.values()) {
+        const { span, segment } = node;
+        node.start = Number(span.startTime || 0);
+        node.end = Math.max(node.start, Number(span.endTime || node.start));
+        if (node.start > 0) {
+          first = Math.min(first, node.start);
+          last = Math.max(last, node.end);
+        }
+        const refs = span.refs || [];
+        const local = (span.parentSpanId ?? 0) >= 0
+          ? nodes.get(JSON.stringify([segment.traceSegmentId, span.parentSpanId ?? 0])) : undefined;
+        const reference = refs.find(ref => nodes.has(JSON.stringify([ref.parentTraceSegmentId, ref.parentSpanId ?? 0])));
+        const remote = reference
+          ? nodes.get(JSON.stringify([reference.parentTraceSegmentId, reference.parentSpanId ?? 0])) : undefined;
+        const parent = local || remote;
+        node.link = !local && reference ? (reference.refType === 'CrossThread' ? '跨线程' : '跨进程') : '';
+        if (parent && parent !== node) {
+          parent.children.push(node);
+        } else {
+          roots.push(node);
+          if (refs.length || (span.parentSpanId ?? 0) >= 0) {
+            node.link = '父 Span 缺失';
+            missing++;
+          }
+        }
+      }
+      const width = Math.max(1, last - first);
+      const byStart = (left, right) => left.start - right.start;
+      const seen = new Set();
+      const tree = element('div', '', 'call-tree');
+
+      function appendBranch(root, unresolved) {
+        const pending = [{ node: root, depth: 0, target: tree }];
+        while (pending.length) {
+          const { node, depth, target } = pending.pop();
+          if (seen.has(node)) continue;
+          seen.add(node);
+          const { span, segment } = node;
+          const row = element('details', '', 'call');
+          row.style.setProperty('--depth', Math.min(depth, 8));
+          row.open = depth === 0 || Boolean(span.isError);
+          const header = element('summary', '', 'call-header');
+          const label = element('span', span.operationName || '未命名');
+          const tags = new Map((span.tags || []).map(tag => [tag.key, tag.value]));
+          const status = tags.get('probe.http.status') || tags.get('http.status_code');
+          const metadata = [segment.service, node.link, unresolved && !depth ? '父子关系异常' : '',
+            status ? 'HTTP ' + status : '', tags.get('biz.result'), span.isError ? '异常' : '',
+            node.start ? (node.end - node.start) + ' ms' : '时间未知'].filter(Boolean);
+          label.append(element('small', metadata.join(' · '), span.isError ? 'error' : 'muted'));
+          const track = element('span', '', 'track');
+          if (node.start > 0) {
+            const bar = element('span', '', span.isError ? 'bar failed' : 'bar');
+            bar.style.left = 100 * (node.start - first) / width + '%';
+            bar.style.width = 100 * (node.end - node.start) / width + '%';
+            track.append(bar);
+          }
+          header.append(label, track);
+          row.append(header, renderSpan(span, segment));
+          target.append(row);
+          const descendants = node.children.filter(child => !seen.has(child)).sort(byStart);
+          if (descendants.length) {
+            const group = element('div', '', 'descendants');
+            row.append(group);
+            for (const child of descendants.reverse()) {
+              pending.push({ node: child, depth: depth + 1, target: group });
+            }
+          }
+        }
+      }
+
+      for (const root of roots.sort(byStart)) appendBranch(root, false);
+      for (const node of nodes.values()) {
+        if (!seen.has(node)) appendBranch(node, true);
+      }
+      const totals = [nodes.size + ' 个 Span', segments.length + ' 个 Segment'];
+      if (missing) totals.push(missing + ' 处父 Span 缺失');
+      if (segments.some(segment => segment.isSizeLimited)) totals.push('Agent 已截断部分 Span');
+      if (last >= first) totals.push('时间轴 0–' + (last - first) + ' ms');
+      view.append(element('p', totals.join(' · '), 'muted'), tree);
+      const raw = element('details', '');
+      raw.append(element('summary', '查看 Segment JSON'), element('pre', JSON.stringify(segments, null, 2)));
+      view.append(raw);
+      return view;
+    }
+
+    function renderSpan(span, segment) {
+      const content = element('div', '', 'span-detail');
+      const tags = span.tags || [];
+      const sections = [
+        ['请求参数', tags.filter(tag => tag.key?.startsWith('arg.'))],
+        ['业务结果', tags.filter(tag => tag.key?.startsWith('biz.') || tag.key?.startsWith('probe.'))],
+        ['数据库', tags.filter(tag => tag.key?.startsWith('db.'))],
+        ['HTTP 及其他标签', tags.filter(tag => !/^(arg|biz|probe|db)\./.test(tag.key || ''))],
+      ];
+      for (const [title, entries] of sections) {
+        if (!entries.length) continue;
+        content.append(element('h3', title));
+        const values = element('dl', '');
+        for (const entry of entries) {
+          values.append(element('dt', entry.key.replace(/^(arg|biz|probe)\./, '')),
+            element('dd', entry.value ?? ''));
+        }
+        content.append(values);
+      }
+      for (const log of span.logs || []) {
+        const snapshot = (log.data || []).find(item => item.key === 'probe.snapshot');
+        if (snapshot) {
+          content.append(element('h3', '行间变量快照'), element('pre', snapshot.value ?? ''));
+          continue;
+        }
+        content.append(element('h3', log.time ? '事件 · ' + new Date(Number(log.time)).toLocaleTimeString() : '事件'));
+        content.append(element('pre', (log.data || []).map(item => item.key + ' = ' + (item.value ?? '')).join('\n')));
+      }
+      if (!content.childNodes.length) content.append(element('p', '此 Span 未上报参数、标签或事件。', 'muted'));
+      if (segment.serviceInstance) content.append(element('small', segment.serviceInstance, 'muted'));
+      return content;
+    }
+    async function selectTrace(traceId) {
+      selectedId = traceId;
+      const request = ++detailRequest;
+      for (const button of list.querySelectorAll('button')) {
+        button.setAttribute('aria-pressed', String(button.dataset.traceId === traceId));
+      }
+      detail.replaceChildren();
+      detailStatus.textContent = traceId ? '正在加载明细…' : '请选择一条 Trace。';
+      if (!traceId) return;
+      try {
+        const segments = await getJson('api/traces/' + encodeURIComponent(traceId));
+        if (request !== detailRequest) return;
+        detailStatus.textContent = traceId;
+        detail.replaceChildren(renderTrace(segments));
+      } catch (error) {
+        if (request !== detailRequest) return;
+        detailStatus.textContent = error.message === '404'
+          ? '这条链路已不在缓存中，请刷新列表。'
+          : '加载明细失败，请重试。';
+      }
+    }
+
+    async function refresh() {
+      refreshButton.disabled = true;
+      listStatus.textContent = '正在读取链路…';
+      try {
+        const traces = (await getJson('api/traces')).reverse();
+        list.replaceChildren(...traces.map(traceId => {
+          const button = element('button', traceId, 'trace');
+          button.type = 'button';
+          button.dataset.traceId = traceId;
+          button.addEventListener('click', () => selectTrace(traceId));
+          return button;
+        }));
+        listStatus.textContent = traces.length
+          ? '共 ' + traces.length + ' 条 Trace'
+          : '还没有收到链路。访问被监控应用后，点击刷新。';
+        await selectTrace(traces.includes(selectedId) ? selectedId : traces[0]);
+      } catch {
+        listStatus.textContent = '读取链路失败，请确认接收端已启动后重试。';
+      } finally {
+        refreshButton.disabled = false;
+      }
+    }
+
+    refreshButton.addEventListener('click', refresh);
+    refresh();
+  </script>
+</body>
+</html>
+

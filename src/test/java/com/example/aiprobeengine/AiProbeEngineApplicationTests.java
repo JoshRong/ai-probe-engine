@@ -60,6 +60,10 @@ class AiProbeEngineApplicationTests {
             assertThat(completed.get(5, TimeUnit.SECONDS)).isEqualTo(Commands.getDefaultInstance());
 
             var client = HttpClient.newHttpClient();
+            var homepage = get(client, "/");
+            assertThat(homepage.statusCode()).isEqualTo(200);
+            assertThat(homepage.body()).contains("<html lang=\"zh-CN\">", "id=\"trace-list\"", "id=\"detail\"");
+
             var response = get(client, "/api/traces/example-trace");
             assertThat(response.statusCode()).isEqualTo(200);
             assertThat(response.body()).contains("example-segment", "GET:/example", "\"isError\":true");
