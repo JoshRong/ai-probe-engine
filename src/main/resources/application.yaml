@@ -6,6 +6,8 @@ server:
   address: 127.0.0.1
 
 probe:
+  mcp:
+    token: 99999999
   grpc:
     host: 127.0.0.1
     port: 11800

@@ -228,6 +228,74 @@ class WatchRulesReceiver implements BindableService {
         }
     }
 
+    synchronized void setLineWatch(String service, String id, String className, String method,
+                                   int line, String variable) throws IOException {
+        validateValuePath(variable);
+        saveWatch(service, id, method, json.createObjectNode().put("id", id).put("class", className)
+                .put("method", method).put("line", line).put("variable", variable));
+    }
+
+    synchronized void setArgumentWatch(String service, String id, String className, String method,
+                                       int argument, String field) throws IOException {
+        var candidate = json.createObjectNode().put("id", id).put("class", className)
+                .put("method", method).put("argument", argument);
+        if (field != null) {
+            validateValuePath(field);
+            candidate.put("field", field);
+        }
+        saveWatch(service, id, method, candidate);
+    }
+
+    private static void validateValuePath(String path) {
+        if (!path.matches("[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}]*"
+                + "(\\.[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}]*){0,2}")) {
+            throw new IllegalArgumentException("变量或字段路径不符合规则要求。");
+        }
+    }
+
+    private void saveWatch(String service, String id, String method,
+                           tools.jackson.databind.node.ObjectNode candidate) throws IOException {
+        if (!SERVICE_NAME.matcher(service).matches() || method.startsWith("<")) {
+            throw new IllegalArgumentException("服务名或方法名不符合规则要求。");
+        }
+        Path file = configDirectory.resolve(service + ".json");
+        String content = readOrInitialize(file);
+        if (!isValidJson(content)) throw new IllegalArgumentException("已有规则格式无效。");
+        var document = (tools.jackson.databind.node.ObjectNode) json.readTree(content);
+        var candidates = (tools.jackson.databind.node.ArrayNode) document.path("candidates");
+        var active = document.path("active");
+        if (document.size() != 2 || !(active.isArray() || active.isNull() || active.isTextual())) {
+            throw new IllegalArgumentException("已有规则格式无效。");
+        }
+        int index = 0;
+        while (index < candidates.size() && !id.equals(candidates.get(index).path("id").asText(""))) index++;
+        if (index < candidates.size()) candidates.set(index, candidate);
+        else candidates.add(candidate);
+
+        var selection = json.createArrayNode();
+        if (active.isArray()) selection.addAll((tools.jackson.databind.node.ArrayNode) active);
+        else if (active.isTextual()) selection.add(active.asText());
+        boolean selected = false;
+        for (var entry : selection) {
+            if (id.equals(entry.asText())) selected = true;
+        }
+        if (!selected) selection.add(id);
+        document.set("active", selection);
+
+        byte[] updated = json.writerWithDefaultPrettyPrinter().writeValueAsBytes(document);
+        if (updated.length > MAX_RULE_BYTES) throw new IllegalArgumentException("规则文件超过 256 KiB。");
+        // 原子替换保证轮询线程只能看到旧版或完整新版，不会推送半写入文件。
+        Path temporary = Files.createTempFile(configDirectory, ".watch-mcp-", ".tmp");
+        try {
+            Files.write(temporary, updated);
+            Files.move(temporary, file, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        LOGGER.info("Saved watch rule over MCP: service={}", service);
+    }
+
     private static void fail(StreamObserver<StringValue> response, Status status, String description) {
         response.onError(status.withDescription(description).asRuntimeException());
     }

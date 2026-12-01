@@ -1,6 +1,9 @@
 package com.example.aiprobeengine;
 
+import io.grpc.Attributes;
+import io.grpc.Grpc;
 import io.grpc.Server;
+import io.grpc.ServerTransportFilter;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.StreamObserver;
 import java.io.IOException;
@@ -21,21 +24,38 @@ class GrpcReceiver {
     private static final Logger LOGGER = LoggerFactory.getLogger(GrpcReceiver.class);
 
     @Bean(destroyMethod = "close")
-    Listener traceListener(TraceReceiver receiver, WatchRulesReceiver watchRules,
+    Listener traceListener(TraceReceiver receiver, WatchRulesReceiver watchRules, ProbeStatusRegistry probes,
                            @Value("${probe.grpc.host}") String host,
                            @Value("${probe.grpc.port}") int port) throws IOException {
         var management = new ManagementServiceGrpc.ManagementServiceImplBase() {
             @Override
             public void reportInstanceProperties(InstanceProperties request, StreamObserver<Commands> response) {
+                probes.observe(request.getService(), request.getServiceInstance());
                 acknowledge(response);
             }
 
             @Override
             public void keepAlive(InstancePingPkg request, StreamObserver<Commands> response) {
+                probes.observe(request.getService(), request.getServiceInstance());
                 acknowledge(response);
             }
         };
         Server server = NettyServerBuilder.forAddress(new InetSocketAddress(host, port))
+                .addTransportFilter(new ServerTransportFilter() {
+                    // 传输连接与探针实例是不同概念。连接建立时只记录对端地址。
+                    @Override
+                    public Attributes transportReady(Attributes attributes) {
+                        LOGGER.info("SkyWalking gRPC connection established: remote={}",
+                                attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR));
+                        return attributes;
+                    }
+
+                    @Override
+                    public void transportTerminated(Attributes attributes) {
+                        LOGGER.info("SkyWalking gRPC connection closed: remote={}",
+                                attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR));
+                    }
+                })
                 .addService(receiver)
                 .addService(management)
                 .addService(watchRules)

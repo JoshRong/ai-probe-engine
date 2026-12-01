@@ -11,9 +11,11 @@ import org.springframework.stereotype.Component;
 @Component
 class TraceReceiver extends TraceSegmentReportServiceGrpc.TraceSegmentReportServiceImplBase {
     private final TraceStore store;
+    private final ProbeStatusRegistry probes;
 
-    TraceReceiver(TraceStore store) {
+    TraceReceiver(TraceStore store, ProbeStatusRegistry probes) {
         this.store = store;
+        this.probes = probes;
     }
 
     @Override
@@ -31,7 +33,7 @@ class TraceReceiver extends TraceSegmentReportServiceGrpc.TraceSegmentReportServ
                     reject(response);
                     return;
                 }
-                store.save(segment);
+                save(segment);
             }
 
             @Override
@@ -54,8 +56,13 @@ class TraceReceiver extends TraceSegmentReportServiceGrpc.TraceSegmentReportServ
             reject(response);
             return;
         }
-        collection.getSegmentsList().forEach(store::save);
+        collection.getSegmentsList().forEach(this::save);
         GrpcReceiver.acknowledge(response);
+    }
+
+    private void save(SegmentObject segment) {
+        store.save(segment);
+        probes.observe(segment.getService(), segment.getServiceInstance());
     }
 
     private static boolean valid(SegmentObject segment) {
