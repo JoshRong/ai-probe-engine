@@ -41,13 +41,19 @@ Java 探针的安装、配置和运行时观察点说明统一维护在 [ai-prob
 
 ### 通过 gRPC 集中发布观察点
 
+[demo-app.json 示例](examples/demo-app.json)同时演示三种采集。用 `argument: 0` 采集 `create` 的第一个参数 `title`，加上 `field: "title"` 读取 `save` 第一个对象参数的字段，再用 `line: 70` 和 `variable: "task.id"` 采集该行执行前的值。该示例针对待办应用。其他服务应在自己的规则文件里填写实际的类、方法和行号。
+
 接收端的同一 gRPC 端口同时提供 Trace 上报和观察点推送。新版 Agent 使用双向流 `/aiprobe.v1.WatchRulesService/Subscribe`。建立连接时发送一个包含 SkyWalking 服务名 `service_name` 的 `google.protobuf.Struct`。接收端发送包含完整 JSON 的 `google.protobuf.StringValue`。旧版 Agent 仍可使用一元 RPC `GetRules`。
 
 1. 从接收端项目根目录启动应用。IDE 的运行配置也应把 Working directory 设为项目根目录。
 2. 安装新版 Java Agent 插件。例如业务 JVM 设置 `-Dskywalking.agent.service_name=demo-app` 时，接收端会在首次订阅后自动创建 `config/demo-app.json`，内容为 `{"candidates":[],"active":null}`。已有文件由接收端直接读取，多个同名服务实例共享该文件。
 3. 在接收端的服务规则文件中修改 `active` 并保存。接收端约每秒检查文件，只在连接建立或有效内容变化时推送。Agent 断线后会自动重连，以接收端当时的文件为准。Agent 无需报告规则版本或回执。
 
-服务名须以字母或数字开头，可包含字母、数字、点、下划线和连字符，最多 128 个字符。Windows 保留文件名不可用，大小写不同的服务名在不区分大小写的文件系统上可能指向同一文件。每个 JSON 上限为 256 KiB。读取失败、无效 JSON 或候选点不匹配时，Agent 保留上次有效规则。新增或修改候选点仍需更新 Agent 的启动文件并重启业务应用。设置 `-Dai.probe.watch.remote=false` 可改用 Agent 本地文件轮询。
+服务名须以字母或数字开头，可包含字母、数字、点、下划线和连字符，最多 128 个字符。Windows 保留文件名不可用，大小写不同的服务名在不区分大小写的文件系统上可能指向同一文件。每个 JSON 上限为 256 KiB。
+
+只需编辑接收端规则。Agent 会把通过校验的远端 JSON 保存到本地 `config/watch-rules.json`，或保存到 `-Dai.probe.watch.file` 指定的位置。启用 [Agent 运行时重转换](../ai-probe-java-agent/README.md#空配置启动后在线新增测点)后，可以在线新增、移动或关闭测点。普通模式下，新增或修改的候选点在业务 JVM 下次启动时安装。空规则会关闭快照。
+
+多个服务共用同一 Agent 安装目录时，为各服务指定独立的本地规则文件。设置 `-Dai.probe.watch.remote=false` 可改用 Agent 本地文件轮询。
 
 ### 按指定方法采集
 

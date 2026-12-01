@@ -1,0 +1,25 @@
+{
+  "candidates": [
+    {
+      "id": "create-title",
+      "class": "com.example.toagentspringbootproject.controller.TaskController",
+      "method": "create",
+      "argument": 0
+    },
+    {
+      "id": "save-task-title",
+      "class": "com.example.toagentspringbootproject.controller.TaskController",
+      "method": "save",
+      "argument": 0,
+      "field": "title"
+    },
+    {
+      "id": "save-task-id",
+      "class": "com.example.toagentspringbootproject.controller.TaskController",
+      "method": "save",
+      "line": 70,
+      "variable": "task.id"
+    }
+  ],
+  "active": ["create-title", "save-task-title", "save-task-id"]
+}
