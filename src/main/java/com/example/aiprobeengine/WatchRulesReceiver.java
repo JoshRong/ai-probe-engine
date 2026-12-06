@@ -29,7 +29,10 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 @Component
 class WatchRulesReceiver implements BindableService {
@@ -195,7 +198,7 @@ class WatchRulesReceiver implements BindableService {
         }
     }
 
-    private String initializeRules(Path ruleFile) throws IOException {
+    private synchronized String initializeRules(Path ruleFile) throws IOException {
         Files.createDirectories(configDirectory);
         try {
             // 初次连接只创建空规则，首次创建者不能覆盖已有服务配置。
@@ -253,27 +256,102 @@ class WatchRulesReceiver implements BindableService {
         }
     }
 
-    private void saveWatch(String service, String id, String method,
-                           tools.jackson.databind.node.ObjectNode candidate) throws IOException {
-        if (!SERVICE_NAME.matcher(service).matches() || method.startsWith("<")) {
-            throw new IllegalArgumentException("服务名或方法名不符合规则要求。");
+    synchronized void deleteWatch(String service, String id) throws IOException {
+        Path file = ruleFile(service);
+        try {
+            var document = parseEditableRules(readRules(file));
+            var candidates = (ArrayNode) document.path("candidates");
+            boolean removed = false;
+            for (int index = candidates.size() - 1; index >= 0; index--) {
+                if (id.equals(candidates.get(index).path("id").asText(""))) {
+                    candidates.remove(index);
+                    removed = true;
+                }
+            }
+            if (removed) {
+                // 删除候选测点时移除对应的激活 ID，保留其余测点的启停状态。
+                var active = document.path("active");
+                if (active.isArray()) {
+                    var selection = json.createArrayNode();
+                    for (var entry : active) {
+                        if (!id.equals(entry.asText())) selection.add(entry);
+                    }
+                    document.set("active", selection);
+                } else if (active.isTextual() && id.equals(active.asText())) {
+                    document.putNull("active");
+                }
+                writeRules(file, document);
+            }
+        } catch (NoSuchFileException ex) {
+            // 服务还没有规则文件，删除请求可以安全重试。
         }
-        Path file = configDirectory.resolve(service + ".json");
-        String content = readOrInitialize(file);
+    }
+
+    synchronized void clearWatches(String service) throws IOException {
+        Path file = ruleFile(service);
+        try {
+            var document = parseEditableRules(readRules(file));
+            // 候选和激活列表作为一份规则保存，Agent 会在下一次推送时关闭采集。
+            document.putArray("candidates");
+            document.putNull("active");
+            writeRules(file, document);
+        } catch (NoSuchFileException ex) {
+            // 服务还没有配置测点，无需创建规则文件。
+        }
+    }
+
+    JsonNode listWatches(String service) throws IOException {
+        Path file = ruleFile(service);
+        try {
+            return parseEditableRules(readRules(file));
+        } catch (NoSuchFileException ex) {
+            // 只读查询不会创建规则文件。
+            return json.readTree(EMPTY_RULES);
+        }
+    }
+
+    JsonNode findWatch(String service, String id) throws IOException {
+        Path file = ruleFile(service);
+        try {
+            for (var candidate : parseEditableRules(readRules(file)).path("candidates")) {
+                if (id.equals(candidate.path("id").asText(""))) return candidate;
+            }
+        } catch (NoSuchFileException ex) {
+            return null;
+        }
+        return null;
+    }
+
+    private Path ruleFile(String service) {
+        if (!SERVICE_NAME.matcher(service).matches()) {
+            throw new IllegalArgumentException("服务名不符合规则要求。");
+        }
+        return configDirectory.resolve(service + ".json");
+    }
+
+    private ObjectNode parseEditableRules(String content) {
         if (!isValidJson(content)) throw new IllegalArgumentException("已有规则格式无效。");
-        var document = (tools.jackson.databind.node.ObjectNode) json.readTree(content);
-        var candidates = (tools.jackson.databind.node.ArrayNode) document.path("candidates");
+        var document = (ObjectNode) json.readTree(content);
         var active = document.path("active");
         if (document.size() != 2 || !(active.isArray() || active.isNull() || active.isTextual())) {
             throw new IllegalArgumentException("已有规则格式无效。");
         }
+        return document;
+    }
+
+    private void saveWatch(String service, String id, String method, ObjectNode candidate) throws IOException {
+        if (method.startsWith("<")) throw new IllegalArgumentException("方法名不符合规则要求。");
+        Path file = ruleFile(service);
+        var document = parseEditableRules(readOrInitialize(file));
+        var candidates = (ArrayNode) document.path("candidates");
+        var active = document.path("active");
         int index = 0;
         while (index < candidates.size() && !id.equals(candidates.get(index).path("id").asText(""))) index++;
         if (index < candidates.size()) candidates.set(index, candidate);
         else candidates.add(candidate);
 
         var selection = json.createArrayNode();
-        if (active.isArray()) selection.addAll((tools.jackson.databind.node.ArrayNode) active);
+        if (active.isArray()) selection.addAll((ArrayNode) active);
         else if (active.isTextual()) selection.add(active.asText());
         boolean selected = false;
         for (var entry : selection) {
@@ -281,7 +359,11 @@ class WatchRulesReceiver implements BindableService {
         }
         if (!selected) selection.add(id);
         document.set("active", selection);
+        writeRules(file, document);
+        LOGGER.info("Saved watch rule over MCP: service={}", service);
+    }
 
+    private void writeRules(Path file, ObjectNode document) throws IOException {
         byte[] updated = json.writerWithDefaultPrettyPrinter().writeValueAsBytes(document);
         if (updated.length > MAX_RULE_BYTES) throw new IllegalArgumentException("规则文件超过 256 KiB。");
         // 原子替换保证轮询线程只能看到旧版或完整新版，不会推送半写入文件。
@@ -293,7 +375,6 @@ class WatchRulesReceiver implements BindableService {
         } finally {
             Files.deleteIfExists(temporary);
         }
-        LOGGER.info("Saved watch rule over MCP: service={}", service);
     }
 
     private static void fail(StreamObserver<StringValue> response, Status status, String description) {

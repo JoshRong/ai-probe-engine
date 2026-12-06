@@ -37,4 +37,10 @@ class TraceStore {
     synchronized List<String> traceIds() {
         return segments.values().stream().map(SegmentObject::getTraceId).distinct().toList();
     }
+
+    synchronized List<SegmentObject> findByService(String service) {
+        return segments.values().stream()
+                .filter(segment -> segment.getService().equals(service))
+                .toList();
+    }
 }

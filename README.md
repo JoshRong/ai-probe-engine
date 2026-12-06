@@ -55,6 +55,23 @@ Java 探针的安装、配置和运行时观察点说明统一维护在 [ai-prob
 
 多个服务共用同一 Agent 安装目录时，为各服务指定独立的本地规则文件。设置 `-Dai.probe.watch.remote=false` 可改用 Agent 本地文件轮询。
 
+### 删除和清空测点
+
+向 `POST /mcp` 发送 JSON-RPC `tools/call` 请求，并使用配置中的 `probe.mcp.token` 作为 Bearer Token。工具的 `params` 如下。
+
+| 工具 | `arguments` 示例 | 行为 |
+| --- | --- | --- |
+| `delete_watch` | `{"service":"demo-app","id":"task-id"}` | 删除对应候选测点，并从 `active` 中移除该 ID。 |
+| `clear_watches` | `{"service":"demo-app"}` | 将指定服务的 `candidates` 置为空数组，`active` 设为 `null`。 |
+
+两种操作均可安全重试。规则写入后，已连接的 Agent 会通过现有订阅收到更新。
+
+### TUI 查询测点结果
+
+`GET /api/probes/watch-results?service=demo-app&id=task-id` 返回按采集时间倒序排列的 JSON 数组。每条记录包含 `service`、`id`、`serviceInstance`、`traceId`、`traceSegmentId`、`spanId`、毫秒时间戳 `timestamp` 和快照字符串 `value`。测点存在但无匹配快照时返回 `200 []`，服务规则文件或测点不存在时返回 `404`。
+
+查询使用当前测点定义匹配内存中的 `probe.snapshot`。Agent 上报的快照只包含采集位置和变量或参数标签。若同一服务的多个 ID 使用相同的采集定义，查询会返回相同的快照。改动测点的采集定义后，查询按新定义匹配。
+
 ### 按指定方法采集
 
 页面在 Span 明细的「请求参数」区展示以 `arg.` 开头的标签。已上报的 Trace 只能显示它原本包含的字段。

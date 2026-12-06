@@ -18,6 +18,8 @@ import tools.jackson.databind.JsonNode;
 class WatchMcpController {
     private static final String VERSION = "2025-11-25";
     private static final String TOOL = "set_line_watch";
+    private static final String DELETE_TOOL = "delete_watch";
+    private static final String CLEAR_TOOL = "clear_watches";
     private static final List<String> REQUIRED = List.of("service", "id", "class", "method", "line", "variable");
     private final WatchRulesReceiver rules;
     private final String token;
@@ -70,7 +72,11 @@ class WatchMcpController {
                                     "required", List.of("service", "id", "class", "method", "argument"),
                                     "properties", Map.of("service", stringType(), "id", stringType(), "class", stringType(),
                                             "method", stringType(), "argument", Map.of("type", "integer", "minimum", 0),
-                                            "field", stringType())))));
+                                            "field", stringType()))),
+                    mutationTool(DELETE_TOOL, "按 ID 删除指定服务的测点。", List.of("service", "id"),
+                            Map.of("service", stringType(), "id", stringType())),
+                    mutationTool(CLEAR_TOOL, "清空指定服务的测点。", List.of("service"),
+                            Map.of("service", stringType()))));
             case "tools/call" -> call(params);
             default -> null;
         };
@@ -84,9 +90,22 @@ class WatchMcpController {
     private Map<String, ?> call(JsonNode params) {
         String tool = params.path("name").asText("");
         boolean parameterWatch = "set_argument_watch".equals(tool);
-        if (!parameterWatch && !TOOL.equals(tool)) return toolResult(true, "未知测点工具。");
         try {
             JsonNode args = params.path("arguments");
+            if (DELETE_TOOL.equals(tool) || CLEAR_TOOL.equals(tool)) {
+                boolean deleteOne = DELETE_TOOL.equals(tool);
+                if (!args.isObject() || args.size() != (deleteOne ? 2 : 1)) {
+                    throw new IllegalArgumentException("参数不完整或包含额外字段。");
+                }
+                String service = text(args, "service");
+                if (deleteOne) {
+                    rules.deleteWatch(service, text(args, "id"));
+                    return toolResult(false, "指定测点已移除。");
+                }
+                rules.clearWatches(service);
+                return toolResult(false, "服务测点已清空。");
+            }
+            if (!parameterWatch && !TOOL.equals(tool)) return toolResult(true, "未知测点工具。");
             boolean hasField = args.has("field");
             int expected = parameterWatch && !hasField ? 5 : 6;
             if (!args.isObject() || args.size() != expected) throw new IllegalArgumentException("参数不完整或包含额外字段。");
@@ -124,6 +143,13 @@ class WatchMcpController {
 
     private static Map<String, String> stringType() {
         return Map.of("type", "string");
+    }
+
+    private static Map<String, ?> mutationTool(String name, String description, List<String> required,
+                                               Map<String, ?> properties) {
+        return Map.of("name", name, "description", description, "inputSchema",
+                Map.of("type", "object", "required", required, "additionalProperties", false,
+                        "properties", properties));
     }
 
     private static Map<String, ?> toolResult(boolean error, String message) {
