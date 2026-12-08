@@ -24,7 +24,8 @@ class GrpcReceiver {
     private static final Logger LOGGER = LoggerFactory.getLogger(GrpcReceiver.class);
 
     @Bean(destroyMethod = "close")
-    Listener traceListener(TraceReceiver receiver, WatchRulesReceiver watchRules, ProbeStatusRegistry probes,
+    Listener traceListener(TraceReceiver receiver, WatchRulesReceiver watchRules, WatchLogReceiver watchLogs,
+                           ProbeStatusRegistry probes,
                            @Value("${probe.grpc.host}") String host,
                            @Value("${probe.grpc.port}") int port) throws IOException {
         var management = new ManagementServiceGrpc.ManagementServiceImplBase() {
@@ -59,6 +60,7 @@ class GrpcReceiver {
                 .addService(receiver)
                 .addService(management)
                 .addService(watchRules)
+                .addService(watchLogs)
                 .build()
                 .start();
         LOGGER.info("SkyWalking gRPC receiver listening on {}:{}", host, server.getPort());

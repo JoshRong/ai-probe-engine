@@ -18,6 +18,8 @@ import tools.jackson.databind.JsonNode;
 class WatchMcpController {
     private static final String VERSION = "2025-11-25";
     private static final String TOOL = "set_line_watch";
+    private static final String METHOD_LOG_TOOL = "set_method_log_watch";
+    private static final String FUNCTION_TOOL = "register_watch_function";
     private static final String DELETE_TOOL = "delete_watch";
     private static final String CLEAR_TOOL = "clear_watches";
     private static final List<String> REQUIRED = List.of("service", "id", "class", "method", "line", "variable");
@@ -73,6 +75,15 @@ class WatchMcpController {
                                     "properties", Map.of("service", stringType(), "id", stringType(), "class", stringType(),
                                             "method", stringType(), "argument", Map.of("type", "integer", "minimum", 0),
                                             "field", stringType()))),
+                    mutationTool(METHOD_LOG_TOOL, "新增或更新方法日志观测规则。",
+                            List.of("service", "id", "class", "method"),
+                            Map.of("service", stringType(), "id", stringType(), "class", stringType(),
+                                    "method", stringType(), "descriptor", Map.of("type", "string", "maxLength", 1024),
+                                    "condition", Map.of("type", "string", "maxLength", 512))),
+                    mutationTool(FUNCTION_TOOL, "为指定服务注册或更新条件函数。",
+                            List.of("service", "alias", "class", "method"),
+                            Map.of("service", stringType(), "alias", stringType(), "class", stringType(),
+                                    "method", stringType())),
                     mutationTool(DELETE_TOOL, "按 ID 删除指定服务的测点。", List.of("service", "id"),
                             Map.of("service", stringType(), "id", stringType())),
                     mutationTool(CLEAR_TOOL, "清空指定服务的测点。", List.of("service"),
@@ -105,6 +116,24 @@ class WatchMcpController {
                 rules.clearWatches(service);
                 return toolResult(false, "服务测点已清空。");
             }
+            if (FUNCTION_TOOL.equals(tool)) {
+                if (!args.isObject() || args.size() != 4) {
+                    throw new IllegalArgumentException("参数不完整或包含额外字段。");
+                }
+                rules.registerWatchFunction(text(args, "service"), text(args, "alias"), text(args, "class"),
+                        text(args, "method"));
+                return toolResult(false, "函数映射已保存，等待 Agent 接收。");
+            }
+            if (METHOD_LOG_TOOL.equals(tool)) {
+                int expected = 4 + (args.has("descriptor") ? 1 : 0) + (args.has("condition") ? 1 : 0);
+                if (!args.isObject() || args.size() != expected) {
+                    throw new IllegalArgumentException("参数不完整或包含额外字段。");
+                }
+                rules.setMethodLogWatch(text(args, "service"), text(args, "id"), text(args, "class"),
+                        text(args, "method"), args.has("descriptor") ? text(args, "descriptor", 1024) : null,
+                        args.has("condition") ? text(args, "condition") : null);
+                return toolResult(false, "方法日志规则已保存，等待 Agent 接收。");
+            }
             if (!parameterWatch && !TOOL.equals(tool)) return toolResult(true, "未知测点工具。");
             boolean hasField = args.has("field");
             int expected = parameterWatch && !hasField ? 5 : 6;
@@ -134,9 +163,13 @@ class WatchMcpController {
     }
 
     private static String text(JsonNode args, String key) {
+        return text(args, key, 512);
+    }
+
+    private static String text(JsonNode args, String key, int limit) {
         JsonNode value = args.path(key);
-        if (!value.isTextual() || value.asText().isBlank() || value.asText().length() > 512) {
-            throw new IllegalArgumentException(key + " 必须是非空字符串，最长 512 字符。");
+        if (!value.isTextual() || value.asText().isBlank() || value.asText().length() > limit) {
+            throw new IllegalArgumentException(key + " 必须是非空字符串，最长 " + limit + " 字符。");
         }
         return value.asText();
     }

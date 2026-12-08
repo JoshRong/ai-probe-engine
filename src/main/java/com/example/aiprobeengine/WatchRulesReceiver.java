@@ -22,6 +22,8 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -47,6 +49,13 @@ class WatchRulesReceiver implements BindableService {
             """;
     private static final Pattern SERVICE_NAME = Pattern.compile(
             "(?i)(?!(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\\.|$))[a-z0-9][a-z0-9._-]{0,127}");
+    private static final String IDENTIFIER = "[A-Za-z_$][A-Za-z0-9_$]*";
+    private static final Pattern FUNCTION_ALIAS = Pattern.compile(IDENTIFIER + ":" + IDENTIFIER);
+    private static final Pattern FUNCTION_CLASS = Pattern.compile(IDENTIFIER + "(\\." + IDENTIFIER + ")+");
+    private static final Pattern FUNCTION_METHOD = Pattern.compile(IDENTIFIER);
+    private static final String FIELD_DESCRIPTOR = "\\[*(?:[ZBCSIJFD]|L[^.;\\[()]+;)";
+    private static final Pattern METHOD_DESCRIPTOR =
+            Pattern.compile("\\((?:" + FIELD_DESCRIPTOR + ")*\\)(?:V|" + FIELD_DESCRIPTOR + ")");
     private static final MethodDescriptor<Struct, StringValue> GET_RULES =
             method("GetRules", MethodDescriptor.MethodType.UNARY);
     private static final MethodDescriptor<Struct, StringValue> SUBSCRIBE =
@@ -127,7 +136,7 @@ class WatchRulesReceiver implements BindableService {
             try {
                 String content = lastSent == null ? readOrInitialize(ruleFile) : readRules(ruleFile);
                 // 连接建立时发送当前规则。之后只推送有效的最新内容，断线重连重新读取文件。
-                if (!content.equals(lastSent) && isValidJson(content)) {
+                if (!content.equals(lastSent) && isValidRules(content)) {
                     output.onNext(StringValue.of(content));
                     lastSent = content;
                 }
@@ -178,7 +187,7 @@ class WatchRulesReceiver implements BindableService {
             fail(response, Status.UNAVAILABLE, "Could not read watch rules file");
             return;
         }
-        if (!isValidJson(content)) {
+        if (!isValidRules(content)) {
             fail(response, Status.FAILED_PRECONDITION, "Expected valid watch rules JSON with candidates and active");
             return;
         }
@@ -222,10 +231,10 @@ class WatchRulesReceiver implements BindableService {
         }
     }
 
-    private boolean isValidJson(String content) {
+    private boolean isValidRules(String content) {
         try {
-            var rules = json.readTree(content);
-            return rules != null && rules.isObject() && rules.path("candidates").isArray() && rules.has("active");
+            validateDocument(json.readTree(content));
+            return true;
         } catch (RuntimeException ex) {
             return false;
         }
@@ -330,13 +339,102 @@ class WatchRulesReceiver implements BindableService {
     }
 
     private ObjectNode parseEditableRules(String content) {
-        if (!isValidJson(content)) throw new IllegalArgumentException("已有规则格式无效。");
-        var document = (ObjectNode) json.readTree(content);
-        var active = document.path("active");
-        if (document.size() != 2 || !(active.isArray() || active.isNull() || active.isTextual())) {
-            throw new IllegalArgumentException("已有规则格式无效。");
+        JsonNode document = json.readTree(content);
+        validateDocument(document);
+        return (ObjectNode) document;
+    }
+
+    private static void validateDocument(JsonNode document) {
+        if (document == null || !document.isObject() || !document.path("candidates").isArray()
+                || !document.has("active") || document.size() != (document.has("functions") ? 3 : 2)) {
+            throw new IllegalArgumentException("规则必须包含 candidates、active 和可选的 functions。");
         }
-        return document;
+        if (document.has("functions")) {
+            var functions = document.path("functions");
+            if (!functions.isObject()) throw new IllegalArgumentException("functions 必须是对象。");
+            for (var entry : functions.properties()) {
+                validateFunction(entry.getKey(), entry.getValue());
+            }
+        }
+        Set<String> ids = new HashSet<>();
+        for (var candidate : document.path("candidates")) {
+            String id = requiredText(candidate, "id");
+            requiredText(candidate, "class");
+            String method = requiredText(candidate, "method");
+            if (method.startsWith("<") || !ids.add(id)) {
+                throw new IllegalArgumentException("测点方法无效或 ID 重复。");
+            }
+            if (candidate.has("kind")) {
+                validateMethodWatch(candidate);
+            }
+        }
+        var active = document.path("active");
+        if (active.isArray()) {
+            for (var item : active) validateActive(item, ids);
+        } else if (!active.isNull()) {
+            validateActive(active, ids);
+        }
+    }
+
+    private static void validateActive(JsonNode active, Set<String> ids) {
+        if (!active.isTextual() || !ids.contains(active.asText())) {
+            throw new IllegalArgumentException("active 必须引用已有测点 ID。");
+        }
+    }
+
+    private static void validateMethodWatch(JsonNode candidate) {
+        int expected = 4 + (candidate.has("descriptor") ? 1 : 0) + (candidate.has("condition") ? 1 : 0);
+        if (!"methodLogs".equals(requiredText(candidate, "kind")) || candidate.size() != expected) {
+            throw new IllegalArgumentException("methodLogs 测点包含未知字段。");
+        }
+        if (candidate.has("descriptor")) {
+            String descriptor = requiredText(candidate, "descriptor");
+            if (descriptor.length() > 1024 || !METHOD_DESCRIPTOR.matcher(descriptor).matches()) {
+                throw new IllegalArgumentException("descriptor 必须是 JVM 方法描述符，最长 1024 字符。");
+            }
+        }
+        if (candidate.has("condition") && requiredText(candidate, "condition").length() > 512) {
+            throw new IllegalArgumentException("condition 最长 512 字符。");
+        }
+    }
+
+    private static void validateFunction(String alias, JsonNode function) {
+        if (!FUNCTION_ALIAS.matcher(alias).matches() || !function.isObject() || function.size() != 2
+                || !FUNCTION_CLASS.matcher(requiredText(function, "class")).matches()
+                || !FUNCTION_METHOD.matcher(requiredText(function, "method")).matches()) {
+            throw new IllegalArgumentException("函数映射必须包含合法别名、类全名和无参静态方法名。");
+        }
+    }
+
+    private static String requiredText(JsonNode node, String key) {
+        var value = node.path(key);
+        if (!value.isTextual() || value.asText().isBlank()) {
+            throw new IllegalArgumentException(key + " 必须为非空字符串。");
+        }
+        return value.asText();
+    }
+
+    synchronized void setMethodLogWatch(String service, String id, String className, String method,
+                                        String descriptor, String condition) throws IOException {
+        var candidate = json.createObjectNode().put("id", id).put("class", className)
+                .put("method", method).put("kind", "methodLogs");
+        if (descriptor != null) candidate.put("descriptor", descriptor);
+        if (condition != null) candidate.put("condition", condition);
+        validateMethodWatch(candidate);
+        saveWatch(service, id, method, candidate);
+    }
+
+    synchronized void registerWatchFunction(String service, String alias, String className,
+                                            String method) throws IOException {
+        var function = json.createObjectNode().put("class", className).put("method", method);
+        validateFunction(alias, function);
+        Path file = ruleFile(service);
+        var document = parseEditableRules(readOrInitialize(file));
+        // 函数表和候选点保存在同一份服务规则，gRPC 会把完整文件发给 Agent。
+        var functions = document.has("functions") ? (ObjectNode) document.path("functions")
+                : document.putObject("functions");
+        functions.set(alias, function);
+        writeRules(file, document);
     }
 
     private void saveWatch(String service, String id, String method, ObjectNode candidate) throws IOException {
@@ -364,6 +462,7 @@ class WatchRulesReceiver implements BindableService {
     }
 
     private void writeRules(Path file, ObjectNode document) throws IOException {
+        validateDocument(document);
         byte[] updated = json.writerWithDefaultPrettyPrinter().writeValueAsBytes(document);
         if (updated.length > MAX_RULE_BYTES) throw new IllegalArgumentException("规则文件超过 256 KiB。");
         // 原子替换保证轮询线程只能看到旧版或完整新版，不会推送半写入文件。

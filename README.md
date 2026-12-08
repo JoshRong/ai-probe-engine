@@ -83,3 +83,80 @@ Java 探针的安装、配置和运行时观察点说明统一维护在 [ai-prob
 ```
 
 打开一个已有待办事项的编辑页，再刷新链路页面。新 Trace 的 `TaskController.edit` Span 会显示该待办事项的 `id`。配置其他方法时，按实际签名填写规则，并仅选择需要观察的参数字段。[SkyWalking Agent 自定义增强文档](https://skywalking.apache.org/docs/skywalking-java/v9.5.0/en/setup/service-agent/java-agent/customize-enhance-trace/)
+
+### 方法日志观测和条件函数
+
+使用相同的 `POST /mcp` 鉴权方式，对同一个服务先注册两个函数，再保存并启用两条方法日志规则。依次发送以下四次 `tools/call`。每个示例都是一次请求的 `params`。
+
+```json
+{
+  "name": "register_watch_function",
+  "arguments": {
+    "service": "demo-app",
+    "alias": "security:tenantId",
+    "class": "com.example.security.SecurityUtils",
+    "method": "getTenantId"
+  }
+}
+```
+
+```json
+{
+  "name": "register_watch_function",
+  "arguments": {
+    "service": "demo-app",
+    "alias": "security:userId",
+    "class": "com.example.security.SecurityUtils",
+    "method": "getUserId"
+  }
+}
+```
+
+```json
+{
+  "name": "set_method_log_watch",
+  "arguments": {
+    "service": "demo-app",
+    "id": "watch-create-order",
+    "class": "com.example.order.OrderService",
+    "method": "createOrder",
+    "descriptor": "(Lcom/example/order/CreateOrderRequest;)V",
+    "condition": "args[0] != null && security:tenantId() == args[0].tenantId"
+  }
+}
+```
+
+```json
+{
+  "name": "set_method_log_watch",
+  "arguments": {
+    "service": "demo-app",
+    "id": "watch-cancel-order",
+    "class": "com.example.order.OrderService",
+    "method": "cancelOrder",
+    "condition": "security:tenantId() == 'tenant-42' && security:userId() == 'user-1001'"
+  }
+}
+```
+
+`descriptor` 和 `condition` 均可省略。使用相同的服务名和别名或测点 ID 可更新配置。四次调用成功后，两个别名共存，两个测点同时启用。引擎按服务保存规则和函数映射，通过现有 gRPC 订阅下发完整 JSON。引擎校验配置结构，Agent 校验表达式和本机授权并在业务线程求值。工具返回保存结果，实际生效情况查看 Agent 日志。现有删除和清空工具可用于停用方法日志规则，服务的函数映射会保留。
+
+Agent 需启用运行时重转换，并通过 `ai.probe.watch.allowedFunctions` 授权业务函数。新版 Agent 会自动转发命中的 Logback 和 JUL 日志。
+
+## 在网页按 watchId 查看业务日志
+
+引擎接收 SkyWalking 原生 gRPC 文本日志。更新 Java Agent 插件后，应用现有的 Logback 或 JUL 日志在规则命中时由 Agent 自动转发，无需在应用侧增加专用依赖或上报 Appender。
+
+如需使用独立的 Logback 上报，可设置 `-Dai.probe.watch.forwardLogs=false`，并引入与 Java Agent 版本匹配的 `org.apache.skywalking:apm-toolkit-logback-1.x`，确认 Agent 的 `activations` 中存在对应 Logback 激活插件，并保持 `plugin.toolkit.log.transmit_formatted=true`。在应用现有 Logback 配置中添加以下 Appender，并将 `PROBE_GRPC` 引用挂到要观测的业务 Logger 或现有 root。应用已有的输出配置可继续使用。
+
+```xml
+<appender name="PROBE_GRPC" class="org.apache.skywalking.apm.toolkit.log.logback.v1.x.log.GRPCLogClientAppender">
+  <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
+    <pattern>[probe-watch=%X{watchId}] %level %logger{36} [%X{watchRuleId}] %msg%n</pattern>
+  </encoder>
+</appender>
+```
+
+Java Agent 连接本引擎的 gRPC 地址后，引擎从自动转发日志的 `watchId` 标签或 Appender 格式的行首提取 ID，只保留有合法 ID 的文本日志。ToAgent 的任务方法需要实际执行 `log.info(...)` 等业务日志语句，页面才有数据。上报配置可参照 [SkyWalking Logback 工具包文档](https://skywalking.apache.org/docs/skywalking-java/v9.4.0/en/setup/service-agent/java-agent/application-toolkit-logback-1.x/)。
+
+打开引擎首页的「方法调用日志」。页面默认列出引擎当前保留的所有方法调用。点击一条即可查看按时间排列的日志，点击「全部调用」返回列表或刷新。也可以粘贴已知的 `watchId`。列表使用 `GET /api/probes/watch-calls`，详情使用 `GET /api/probes/watch-logs?watchId=<ID>`。引擎在内存中保留最近 2,000 条关联日志，每条正文最多 8,192 个字符。重启后重新收集。

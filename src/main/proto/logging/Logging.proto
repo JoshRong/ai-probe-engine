@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+package skywalking.v3;
+
+option java_multiple_files = true;
+option java_package = "org.apache.skywalking.apm.network.logging.v3";
+
+import "common/Common.proto";
+import "common/Command.proto";
+
+// SkyWalking 原生日志协议的接收端子集，字段编号保持线协议兼容。
+service LogReportService {
+    rpc collect (stream LogData) returns (Commands);
+}
+
+message LogData {
+    int64 timestamp = 1;
+    string service = 2;
+    string serviceInstance = 3;
+    LogDataBody body = 5;
+    TraceContext traceContext = 6;
+    LogTags tags = 7;
+}
+
+message LogDataBody {
+    TextLog text = 2;
+}
+
+message TextLog {
+    string text = 1;
+}
+
+message TraceContext {
+    string traceId = 1;
+}
+
+message LogTags {
+    repeated KeyStringValuePair data = 1;
+}

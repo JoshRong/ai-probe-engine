@@ -50,6 +50,14 @@
       #trace-list { max-height: 32vh; }
       main { padding: 0 12px; }
     }
+    .watch-logs { grid-column: 1 / -1; }
+    .watch-logs form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .watch-logs input { flex: 1 1 240px; min-width: 0; font: inherit; padding: 7px 9px; border: 1px solid #9ba9bd; border-radius: 6px; }
+    .watch-logs form button { color: white; background: #2254aa; border: 0; border-radius: 6px; padding: 8px 12px; }
+    #watch-log-list { max-height: 520px; overflow: auto; }
+    #watch-log-list > article { border-top: 1px solid #e8edf5; padding: 8px 4px; }
+    #watch-log-list .watch-log-stream { margin: 6px 0 0; font: 13px/1.65 ui-monospace, Consolas, monospace; tab-size: 4; }
+    .watch-link { background: none; border: 0; color: #2254aa; text-align: left; padding: 3px 0; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
@@ -70,6 +78,17 @@
       <h2 id="detail-heading">调用树与时间轴</h2>
       <p id="detail-status" class="muted" role="status">请选择一条 Trace。</p>
       <div id="detail"></div>
+    </section>
+    <section class="watch-logs" aria-labelledby="watch-logs-heading">
+      <h2 id="watch-logs-heading">方法调用日志</h2>
+      <form id="watch-log-query">
+        <label for="watch-id">watchId</label>
+        <input id="watch-id" name="watchId" maxlength="36" placeholder="可选，按 watchId 查询" autocomplete="off" spellcheck="false">
+        <button type="submit">查询</button>
+        <button type="button" id="watch-show-all">全部调用</button>
+      </form>
+      <p id="watch-log-status" class="muted" role="status"></p>
+      <div id="watch-log-list"></div>
     </section>
   </main>
   <script>
@@ -273,6 +292,79 @@
 
     refreshButton.addEventListener('click', refresh);
     refresh();
+    const watchQuery = document.querySelector('#watch-log-query');
+    const watchId = document.querySelector('#watch-id');
+    const watchStatus = document.querySelector('#watch-log-status');
+    const watchList = document.querySelector('#watch-log-list');
+    let watchRequest = 0;
+
+    async function loadWatchLogs(id) {
+      const request = ++watchRequest;
+      watchStatus.textContent = '正在读取日志…';
+      watchList.replaceChildren();
+      try {
+        const path = id ? '/api/probes/watch-logs?' + new URLSearchParams({ watchId: id })
+          : '/api/probes/watch-calls';
+        const entries = await getJson(path);
+        if (request !== watchRequest) return;
+        if (!entries.length) {
+          watchStatus.textContent = id ? '没有找到该次调用的日志。' : '暂无方法调用日志。';
+          return;
+        }
+
+        if (id) {
+          const timeFormat = new Intl.DateTimeFormat(undefined, {
+            hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+          });
+          const lines = [];
+          let previousContext;
+          for (const entry of entries) {
+            const date = new Date(entry.timestamp);
+            const context = [date.toLocaleDateString(), entry.service, entry.instance, entry.traceId].filter(Boolean).join(' · ');
+            if (context !== previousContext) {
+              if (lines.length) lines.push('');
+              lines.push(context);
+              previousContext = context;
+            }
+            const time = timeFormat.format(date) + '.' + String(date.getMilliseconds()).padStart(3, '0');
+            const message = entry.text.replace(/\r?\n$/, '').replace(/\r?\n/g, '\n             ');
+            lines.push(time + ' ' + message);
+          }
+          watchList.replaceChildren(element('pre', lines.join('\n'), 'watch-log-stream'));
+          watchStatus.textContent = `共 ${entries.length} 条日志`;
+          return;
+        }
+
+        const rows = document.createDocumentFragment();
+        for (const entry of entries) {
+          const row = document.createElement('article');
+          const timestamp = new Date(entry.timestamp).toLocaleString();
+          const button = element('button', entry.watchId, 'watch-link');
+          button.type = 'button';
+          button.addEventListener('click', () => {
+            watchId.value = entry.watchId;
+            loadWatchLogs(entry.watchId);
+          });
+          row.append(button, element('div', [timestamp, entry.service, entry.instance].filter(Boolean).join(' · '), 'muted'));
+          rows.append(row);
+        }
+        watchList.replaceChildren(rows);
+        watchStatus.textContent = `共 ${entries.length} 次调用。点击一条查看日志。`;
+      } catch (error) {
+        if (request !== watchRequest) return;
+        watchStatus.textContent = error.message === '400' ? '请输入有效的 watchId。' : '读取日志失败，请重试。';
+      }
+    }
+
+    document.querySelector('#watch-show-all').addEventListener('click', () => {
+      watchId.value = '';
+      loadWatchLogs('');
+    });
+    watchQuery.addEventListener('submit', event => {
+      event.preventDefault();
+      loadWatchLogs(watchId.value.trim());
+    });
+    loadWatchLogs('');
   </script>
 </body>
 </html>
