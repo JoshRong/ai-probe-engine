@@ -34,10 +34,13 @@ class WatchLogReceiver extends LogReportServiceGrpc.LogReportServiceImplBase {
 
                 String text = log.getBody().getText().getText();
                 String watchId = "";
+                String ruleId = "";
+                // Agent 同时上报调用 ID 和规则 ID，按规则查询不依赖日志正文。
                 for (var tag : log.getTags().getDataList()) {
                     if ("watchId".equals(tag.getKey()) && WatchLogStore.isWatchId(tag.getValue())) {
                         watchId = tag.getValue();
-                        break;
+                    } else if ("watchRuleId".equals(tag.getKey())) {
+                        ruleId = tag.getValue();
                     }
                 }
                 var prefix = WATCH_PREFIX.matcher(text);
@@ -47,7 +50,7 @@ class WatchLogReceiver extends LogReportServiceGrpc.LogReportServiceImplBase {
                 }
                 if (!watchId.isEmpty()) {
                     long timestamp = log.getTimestamp() > 0 ? log.getTimestamp() : System.currentTimeMillis();
-                    store.add(watchId, timestamp, service, instance, log.getTraceContext().getTraceId(), text);
+                    store.add(watchId, ruleId, timestamp, service, instance, log.getTraceContext().getTraceId(), text);
                 }
             }
 

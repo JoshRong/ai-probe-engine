@@ -22,12 +22,12 @@ class WatchLogStore {
         return WATCH_ID.matcher(id).matches();
     }
 
-    synchronized void add(String watchId, long timestamp, String service, String instance,
+    synchronized void add(String watchId, String ruleId, long timestamp, String service, String instance,
                           String traceId, String text) {
         // 只保留关联日志，限制条数和单条长度，避免长时间运行无限积累。
         if (entries.size() == CAPACITY) entries.removeFirst();
         entries.addLast(new Entry(watchId.toLowerCase(Locale.ROOT), timestamp, truncate(service, 256),
-                truncate(instance, 256), truncate(traceId, 256), truncate(text, MAX_TEXT)));
+                truncate(instance, 256), truncate(traceId, 256), truncate(text, MAX_TEXT), truncate(ruleId, 512)));
     }
 
     synchronized List<Entry> query(String watchId) {
@@ -48,11 +48,16 @@ class WatchLogStore {
     }
 
     synchronized List<Call> calls() {
-        // 扫描完整保留窗口，同一次调用只返回最后收到的一条日志的元数据。
+        return calls(null, null);
+    }
+
+    synchronized List<Call> calls(String service, String ruleId) {
+        // 扫描完整保留窗口，同一次调用只返回最后收到的一条匹配日志的元数据。
         var calls = new LinkedHashMap<String, Call>();
         var recent = entries.descendingIterator();
         while (recent.hasNext()) {
             var entry = recent.next();
+            if (service != null && (!service.equals(entry.service()) || !ruleId.equals(entry.ruleId()))) continue;
             calls.computeIfAbsent(entry.watchId(), id ->
                     new Call(id, entry.timestamp(), entry.service(), entry.instance()));
         }
@@ -65,5 +70,5 @@ class WatchLogStore {
         return value.length() <= maxLength ? value : value.substring(0, maxLength) + "…";
     }
 
-    record Entry(String watchId, long timestamp, String service, String instance, String traceId, String text) {}
+    record Entry(String watchId, long timestamp, String service, String instance, String traceId, String text, String ruleId) {}
 }

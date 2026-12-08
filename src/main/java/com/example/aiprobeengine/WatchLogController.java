@@ -20,6 +20,14 @@ class WatchLogController {
         return store.calls();
     }
 
+    @GetMapping("/api/probes/watch-rule-calls")
+    List<WatchLogStore.Call> ruleCalls(@RequestParam("service") String service, @RequestParam("id") String id) {
+        if (service.isBlank() || id.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务和规则 ID 不能为空。");
+        }
+        return store.calls(service, id);
+    }
+
     @GetMapping("/api/probes/watch-logs")
     List<WatchLogStore.Entry> logs(@RequestParam(name = "watchId", required = false) String watchId) {
         if (watchId != null && !WatchLogStore.isWatchId(watchId)) {
