@@ -1,8 +1,14 @@
 package com.example.aiprobeengine;
 
 import io.grpc.Attributes;
+import io.grpc.Context;
+import io.grpc.Contexts;
 import io.grpc.Grpc;
+import io.grpc.Metadata;
 import io.grpc.Server;
+import io.grpc.ServerCall;
+import io.grpc.ServerCallHandler;
+import io.grpc.ServerInterceptor;
 import io.grpc.ServerTransportFilter;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.StreamObserver;
@@ -22,6 +28,14 @@ import org.springframework.context.annotation.Configuration;
 @Configuration(proxyBeanMethods = false)
 class GrpcReceiver {
     private static final Logger LOGGER = LoggerFactory.getLogger(GrpcReceiver.class);
+    private static final Attributes.Key<ProbeStatusRegistry.Connection> PROBE_CONNECTION =
+            Attributes.Key.create("probe-connection");
+    private static final Context.Key<ProbeStatusRegistry.Connection> CURRENT_CONNECTION =
+            Context.key("probe-connection");
+
+    static ProbeStatusRegistry.Connection currentConnection() {
+        return CURRENT_CONNECTION.get();
+    }
 
     @Bean(destroyMethod = "close")
     Listener traceListener(TraceReceiver receiver, WatchRulesReceiver watchRules, WatchLogReceiver watchLogs,
@@ -31,30 +45,43 @@ class GrpcReceiver {
         var management = new ManagementServiceGrpc.ManagementServiceImplBase() {
             @Override
             public void reportInstanceProperties(InstanceProperties request, StreamObserver<Commands> response) {
-                probes.observe(request.getService(), request.getServiceInstance());
+                probes.observe(currentConnection(), request.getService(), request.getServiceInstance());
                 acknowledge(response);
             }
 
             @Override
             public void keepAlive(InstancePingPkg request, StreamObserver<Commands> response) {
-                probes.observe(request.getService(), request.getServiceInstance());
+                probes.observe(currentConnection(), request.getService(), request.getServiceInstance());
                 acknowledge(response);
             }
         };
         Server server = NettyServerBuilder.forAddress(new InetSocketAddress(host, port))
                 .addTransportFilter(new ServerTransportFilter() {
-                    // 传输连接与探针实例是不同概念。连接建立时只记录对端地址。
+                    // 按实际连接跟踪实例，避免将同一 IP 下的多个探针当成一个实例。
                     @Override
                     public Attributes transportReady(Attributes attributes) {
                         LOGGER.info("SkyWalking gRPC connection established: remote={}",
                                 attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR));
-                        return attributes;
+                        return attributes.toBuilder().set(PROBE_CONNECTION, probes.new Connection()).build();
                     }
 
                     @Override
                     public void transportTerminated(Attributes attributes) {
+                        var connection = attributes.get(PROBE_CONNECTION);
+                        if (connection != null) {
+                            connection.close();
+                        }
                         LOGGER.info("SkyWalking gRPC connection closed: remote={}",
                                 attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR));
+                    }
+                })
+                .intercept(new ServerInterceptor() {
+                    @Override
+                    public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
+                            ServerCall<ReqT, RespT> call, Metadata headers, ServerCallHandler<ReqT, RespT> next) {
+                        var context = Context.current().withValue(CURRENT_CONNECTION,
+                                call.getAttributes().get(PROBE_CONNECTION));
+                        return Contexts.interceptCall(context, call, headers, next);
                     }
                 })
                 .addService(receiver)

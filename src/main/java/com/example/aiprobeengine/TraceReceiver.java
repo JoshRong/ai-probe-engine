@@ -62,7 +62,7 @@ class TraceReceiver extends TraceSegmentReportServiceGrpc.TraceSegmentReportServ
 
     private void save(SegmentObject segment) {
         store.save(segment);
-        probes.observe(segment.getService(), segment.getServiceInstance());
+        probes.observe(GrpcReceiver.currentConnection(), segment.getService(), segment.getServiceInstance());
     }
 
     private static boolean valid(SegmentObject segment) {
