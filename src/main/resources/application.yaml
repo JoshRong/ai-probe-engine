@@ -6,6 +6,10 @@ server:
   address: 127.0.0.1
 
 probe:
+  status:
+    offline-after-seconds: 180
+    # 最后一条连接断开后的重连宽限期，设为 0 即刻下线。
+    disconnect-grace-seconds: 30
   mcp:
     token: 99999999
   grpc:

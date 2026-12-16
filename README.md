@@ -16,6 +16,8 @@ Spring Boot 直接接收 SkyWalking Java Agent 通过 gRPC 上报的 Trace Segme
 java "-javaagent:C:/skywalking-agent/skywalking-agent.jar" "-Dskywalking.agent.service_name=demo-app" "-Dskywalking.collector.backend_service=127.0.0.1:11800" -jar demo-app.jar --server.port=8081
 ```
 
+Engine 对 JVM 指标、Meter（含批量）、Event 只做成功应答，不保存数据。配置发现返回空命令。上述调用不刷新探针在线时间。最后一条连接断开后，探针默认保留 30 秒（`probe.status.disconnect-grace-seconds`，设为 0 可立即下线），且距最后一次有效上报不能超过 `probe.status.offline-after-seconds`（默认 180 秒）。
+
 等待 Agent 上报后，打开 [链路查询页面](http://127.0.0.1:8080/)。点击「刷新」读取最新列表，选择 Trace 查看 Span、耗时和异常状态。也可以使用以下命令查询。
 
 ```powershell
